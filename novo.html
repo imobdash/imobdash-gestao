@@ -2143,7 +2143,7 @@ function detail(id){
         ${c.obs?`<div style="padding:9px;background:var(--sf2);border-radius:8px;font-size:12px;color:var(--dm);line-height:1.5">📝 ${c.obs}</div>`:''}
         ${ind.pct>0?`<div style="padding:8px 10px;background:var(--rd);border-radius:7px;font-size:12px;color:var(--re)">⚠️ Inadimplência: ${ind.pct}% (${ind.atrasos} atraso(s) em ${ind.total} cobranças)</div>`:''}
         ${c.seguroVence?`<div style="padding:8px 10px;background:${DA(c.seguroVence)<=30?'var(--yd)':'var(--gd)'};border:1px solid ${DA(c.seguroVence)<=30?'rgba(245,158,11,.2)':'rgba(34,197,94,.2)'};border-radius:7px;font-size:12px;display:flex;align-items:center;justify-content:space-between;gap:8px"><span style="color:${DA(c.seguroVence)<=30?'var(--ye)':'var(--gn)'}">🛡️ Seguro vence ${FD(c.seguroVence)}${c.seguroObs?' · '+c.seguroObs:''}</span>${(c.docs||[]).find(d=>d.tag==='Seguro')?`<button class="btn bg bsm" onclick="viewConFile('${(c.docs||[]).find(d=>d.tag==='Seguro').id}')">📥 Apólice</button>`:''}</div>`:''}
-        ${(() => {const reajData=calcReajusteDate(c);const dReaj=reajData?DA(reajData):null;if(dReaj!==null&&dReaj<=0){return`<div style="padding:8px 10px;background:var(--yd);border:1px solid rgba(245,158,11,.2);border-radius:7px;font-size:12px;color:var(--ye);display:flex;align-items:center;justify-content:space-between;gap:8px"><span>↑ Reajuste disponível desde ${FD(reajData)}</span><button class="btn bg bsm" onclick="openAplicarReajuste('${c.id}')">Aplicar</button></div>`;}return'';})()}
+        ${(() => {const reajData=calcReajusteDate(c);const dReaj=reajData?DA(reajData):null;if(dReaj!==null&&dReaj<=0){return`<div style="padding:8px 10px;background:var(--yd);border:1px solid rgba(245,158,11,.2);border-radius:7px;font-size:12px;color:var(--ye);display:flex;align-items:center;justify-content:space-between;gap:8px"><span>↑ Reajuste disponível desde ${FD(reajData)}</span><span style="display:flex;gap:6px"><button class="btn bg bsm" onclick="openAplicarReajuste('${c.id}')">Aplicar</button><button class="btn bsm" title="O valor já foi atualizado (ex.: na renovação)" onclick="marcarReajusteFeito('${c.id}')">Já foi feito</button></span></div>`;}return'';})()}
       </div>`:''}
       <div style="display:flex;gap:8px;padding:10px 16px;border-top:1px solid var(--bd);flex-wrap:wrap">
         <button class="btn bg bsm" onclick="editContrato('${c.id}')">✏️ Editar</button>
@@ -2830,18 +2830,57 @@ async function viewCobFile(id){
 // ══════════════════════════════════════════
 // VENCIMENTOS
 // ══════════════════════════════════════════
+// Soma n meses a uma data ISO (AAAA-MM-DD) sem usar UTC (evita "pular" um dia).
+// Se o dia não existir no mês de destino (ex.: 31/02), usa o último dia do mês.
+function addMesesISO(iso,n){
+  const[y,m,d]=String(iso).split('-').map(Number);
+  const base=new Date(y,m-1+n,1);
+  const ult=new Date(base.getFullYear(),base.getMonth()+1,0).getDate();
+  base.setDate(Math.min(d||1,ult));
+  return`${base.getFullYear()}-${String(base.getMonth()+1).padStart(2,'0')}-${String(base.getDate()).padStart(2,'0')}`;
+}
+// Situação do reajuste de um contrato VIGENTE.
+// Os aniversários são contados a partir do início do contrato atual (início + N, + 2N, ...).
+// Um aniversário é considerado "feito" se houver reajuste registrado no histórico até 2 meses antes dele.
+// Retorna {pendentes:[datas vencidas sem registro], ultimoPendente, prox, ultimo, meses} ou null.
+function infoReajuste(c){
+  if(!c||c.encerrado||!c.inicio)return null;
+  if((c.reajusteIndice||'')==='Nenhum')return null;
+  const n=parseInt(c.reajusteMeses)||0;
+  if(n<=0)return null;
+  const hoje=TD();
+  const hist=(c.reajusteHistorico||[]).map(h=>h&&h.data).filter(Boolean).sort();
+  const ultimo=hist.length?hist[hist.length-1]:null;
+  const coberto=a=>!!(ultimo&&ultimo>=addMesesISO(a,-2));
+  const vencidos=[];let k=1,prox=null;
+  while(k<300){const a=addMesesISO(c.inicio,k*n);if(a>hoje){prox=a;break;}vencidos.push(a);k++;}
+  const pendentes=vencidos.filter(a=>!coberto(a));
+  if(prox&&coberto(prox))prox=addMesesISO(c.inicio,(k+1)*n);
+  return{pendentes,ultimoPendente:pendentes.length?pendentes[pendentes.length-1]:null,prox,ultimo,meses:n};
+}
+// Data de reajuste "relevante" do contrato: o reajuste atrasado mais recente (se houver) ou o próximo.
+// Contratos encerrados não têm reajuste.
 function calcReajusteDate(c){
-  // Calcula a data do reajuste: início + reajusteMeses meses
-  if(!c.inicio||!c.reajusteMeses)return null;
-  try{
-    const ini=new Date(c.inicio+'T12:00:00');
-    const reaj=new Date(ini.getFullYear(),ini.getMonth()+parseInt(c.reajusteMeses),ini.getDate());
-    return reaj.toISOString().split('T')[0];
-  }catch(e){return null;}
+  const i=infoReajuste(c);
+  if(!i)return null;
+  return i.ultimoPendente||i.prox||null;
+}
+// Marca o reajuste como já feito (quando o valor foi atualizado direto na edição do contrato).
+// Só acrescenta um registro no histórico de reajustes; o valor do aluguel não muda.
+async function marcarReajusteFeito(cid){
+  const c=D.c.find(x=>x.id===cid);if(!c)return;
+  const i=infoReajuste(c);
+  const ref=i&&i.ultimoPendente?FD(i.ultimoPendente):'';
+  if(!await uiConfirm(`Marcar o reajuste${ref?' de '+ref:''} como já feito?\n\nUse quando o valor do aluguel já foi atualizado (ex.: na renovação ou editando o contrato). O valor atual (${R(c.valor)}) não muda.`,'✔ Já foi feito'))return;
+  const hist=[...(c.reajusteHistorico||[]),{data:TD(),valorAnterior:c.valor,valorNovo:c.valor,pct:0,indice:c.reajusteIndice,obs:'Registrado como já aplicado'+(ref?' (aniversário '+ref+')':'')}];
+  const{error}=await sb.from('contratos').update({reajuste_historico:hist}).eq('id',cid);
+  if(error){alert('Erro: '+error.message);return;}
+  const ci=D.c.findIndex(x=>x.id===cid);if(ci>=0)D.c[ci].reajusteHistorico=hist;
+  renderDash();detail(cid);
 }
 
 function renderVenc(){
-  const cons=[...D.c].filter(c=>c.fim).sort((a,b)=>DA(a.fim)-DA(b.fim));
+  const cons=[...D.c].filter(c=>c.fim&&!c.encerrado).sort((a,b)=>DA(a.fim)-DA(b.fim));
   // FEATURE 3: Add seguro vencendo
   const vencimentos=[
     ...cons.flatMap(c=>{
@@ -4952,7 +4991,7 @@ function renderRelatorios(){
   // Anos disponíveis (com base nos meses de cobranças de aluguel pagas) para o Informe de Rendimentos
   const anoAtual=new Date().getFullYear();
   const anosSet=new Set([anoAtual,anoAtual-1]);
-  D.cb.forEach(cb=>{if(cb.pago&&cb.tipo==='Aluguel'&&cb.mes)anosSet.add(+cb.mes.substring(0,4));});
+  D.cb.forEach(cb=>{if(cb.pago&&cb.tipo==='Aluguel'){const ref=cb.dataPago||cb.mes;if(ref)anosSet.add(+ref.substring(0,4));}});
   const anosInforme=[...anosSet].sort((a,b)=>b-a);
   el.innerHTML=`
     <div style="display:flex;flex-direction:column;gap:16px">
@@ -5056,7 +5095,7 @@ function renderRelatorios(){
         <div class="card" style="margin-bottom:0">
           <div class="ch">📅 Vencimentos & Reajustes</div>
           <div class="cb">
-            <p style="font-size:12px;color:var(--dm);margin-bottom:10px">Contratos encerrando nos próximos 90 dias, reajustes pendentes e seguros a vencer.</p>
+            <p style="font-size:12px;color:var(--dm);margin-bottom:10px">Só contratos vigentes: o que encerra nos próximos 90 dias, reajustes atrasados, reajustes dos próximos 90 dias e seguros a vencer.</p>
             <div style="display:flex;gap:7px;flex-wrap:wrap">
               <button class="btn bg" onclick="gerarRelVencimentos()">📄 Gerar PDF</button>
               <button class="btn bg" onclick="shareRelVencimentos()">📱 WhatsApp</button>
@@ -5110,7 +5149,7 @@ function renderRelatorios(){
       <div class="card" style="margin-bottom:0">
         <div class="ch">📜 Informe de Rendimentos</div>
         <div class="cb">
-          <p style="font-size:12px;color:var(--dm);margin-bottom:14px">Documento formal para o proprietário (ex.: declaração de IR), com timbrado da imobiliária: aluguéis recebidos mês a mês, taxa de administração retida e valor líquido repassado no período.</p>
+          <p style="font-size:12px;color:var(--dm);margin-bottom:14px">Informe anual para o proprietário declarar o Imposto de Renda: aluguel recebido mês a mês, taxa de administração, valor repassado e resumo pronto para a declaração. Conta pela <strong>data em que o aluguel foi pago</strong> (regime de caixa), como a Receita pede. Contratos renovados do mesmo imóvel saem juntos.</p>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px">
             <div>
               <label style="display:block;font-size:11px;color:var(--dm);font-weight:600;margin-bottom:4px">Proprietário</label>
@@ -5127,7 +5166,7 @@ function renderRelatorios(){
             </div>
           </div>
           <div style="margin-bottom:14px">
-            <label style="display:block;font-size:11px;color:var(--dm);font-weight:600;margin-bottom:4px">Imóvel / Contrato</label>
+            <label style="display:block;font-size:11px;color:var(--dm);font-weight:600;margin-bottom:4px">Imóvel</label>
             <select id="inf-con" style="width:100%;padding:6px;background:var(--sf2);border:1px solid var(--bd);border-radius:6px;color:var(--te);font-size:12px">
               <option value="">– Escolha um proprietário primeiro –</option>
             </select>
@@ -5140,86 +5179,137 @@ function renderRelatorios(){
     </div>
   `;
 }
+const _infNorm=t=>(t||'').trim().toUpperCase().replace(/\s+/g,' ');
 function atualizarContratosInforme(){
-  const normP=n=>(n||'').trim().toUpperCase().replace(/\s+/g,' ');
   const propSel=document.getElementById('inf-prop')?.value||'';
   const conSel=document.getElementById('inf-con');
   if(!conSel)return;
   if(!propSel){conSel.innerHTML='<option value="">– Escolha um proprietário primeiro –</option>';return;}
-  const cons=D.c.filter(c=>normP(c.proprietario)===normP(propSel));
+  const cons=D.c.filter(c=>_infNorm(c.proprietario)===_infNorm(propSel));
   if(!cons.length){conSel.innerHTML='<option value="">Nenhum imóvel encontrado</option>';return;}
-  conSel.innerHTML=cons.map(c=>`<option value="${c.id}">${(c.endereco||c.inquilino||'Imóvel').substring(0,60)}</option>`).join('');
+  // um item por imóvel (contratos renovados do mesmo endereço ficam juntos)
+  const imoveis=new Map();
+  cons.forEach(c=>{const k=_infNorm(c.endereco||c.inquilino);if(!imoveis.has(k))imoveis.set(k,c.endereco||c.inquilino||'Imóvel');});
+  const ops=[...imoveis.entries()].map(([k,v])=>`<option value="${encodeURIComponent(k)}">${String(v).substring(0,70)}</option>`);
+  if(imoveis.size>1)ops.unshift(`<option value="__todos">Todos os imóveis deste proprietário (${imoveis.size})</option>`);
+  conSel.innerHTML=ops.join('');
 }
+function _tipoDoc(doc){const d=(doc||'').replace(/\D/g,'');return d.length===14?'PJ':d.length===11?'PF':'';}
 function gerarInformeRendimentos(){
   const propNome=document.getElementById('inf-prop')?.value||'';
-  const conId=document.getElementById('inf-con')?.value||'';
+  const imovSel=document.getElementById('inf-con')?.value||'';
   const ano=document.getElementById('inf-ano')?.value||'';
   if(!propNome){alert('Selecione o proprietário.');return;}
-  if(!conId){alert('Selecione o imóvel/contrato.');return;}
-  const c=D.c.find(x=>x.id===conId);
-  if(!c){alert('Contrato não encontrado.');return;}
-  const de=`${ano}-01`,ate=`${ano}-12`;
-  const cobs=D.cb.filter(cb=>cb.pago&&cb.contratoId===conId&&cb.tipo==='Aluguel'&&cb.mes&&cb.mes>=de&&cb.mes<=ate).sort((a,b)=>a.mes.localeCompare(b.mes));
-  if(!cobs.length){alert('Nenhum aluguel pago encontrado neste período para o imóvel selecionado.');return;}
-  let totBruto=0,totDesc=0,totImobPura=0,totRemb=0,totRepExtra=0,totLiquido=0;
-  const tiposRepasse=new Set();
-  const linhas=cobs.map(cb=>{
-    const vBruto=cb.descontoAplicado>0?cb.valor+cb.descontoAplicado:cb.valor;
-    const desc=+(cb.descontoAplicado||0);
-    const imob=+(cb.repasse?.imob||0);
-    const rembItens=(cb.reembolsos||[]).filter(r=>r.origem!=='inquilino');
-    const rembVal=rembItens.reduce((a,r)=>a+(r.valor||0),0);
-    const imobPura=imob-rembVal;
-    const repExtra=+(cb.repasseExtraValor||0);
-    const propBase=+(cb.repasse?.prop||0);
-    const propV=propBase+repExtra;
-    if(cb.repasse?.tipo)tiposRepasse.add(cb.repasse.tipo);
-    totBruto+=vBruto;totDesc+=desc;totImobPura+=imobPura;totRemb+=rembVal;totRepExtra+=repExtra;totLiquido+=propV;
-    const[y,m]=cb.mes.split('-');
-    const notas=[];
-    if(desc>0)notas.push(`desconto de ${R(desc)} concedido`);
-    if(rembVal>0)notas.push(`${R(rembVal)} de reembolso retido pela imobiliária`);
-    if(repExtra>0)notas.push(`${R(repExtra)} de ${cb.repasseExtraDesc||'repasse extra'} repassado`);
-    return`<li>${MESES_EXT[+m-1]} ${y} – ${R(vBruto)} (${extensoReais(vBruto)})${notas.length?` <span style="color:#92400e;font-size:11px">— ${notas.join('; ')}</span>`:''}<br><strong style="color:#15803d;font-size:11.5px">Valor repassado ao proprietário em ${MESES_EXT[+m-1]}/${y}: ${R(propV)} (${extensoReais(propV)})</strong></li>`;
+  if(!imovSel){alert('Selecione o imóvel.');return;}
+  const todos=imovSel==='__todos';
+  const imovKey=todos?'':decodeURIComponent(imovSel);
+  const cons=D.c.filter(c=>_infNorm(c.proprietario)===_infNorm(propNome)&&(todos||_infNorm(c.endereco||c.inquilino)===imovKey));
+  if(!cons.length){alert('Contrato não encontrado.');return;}
+  const conIds=new Set(cons.map(c=>c.id));
+  // Regime de caixa: entra no ano em que o aluguel foi efetivamente pago
+  const refData=cb=>cb.dataPago||(cb.mes?cb.mes+'-01':'');
+  const cobs=D.cb.filter(cb=>cb.pago&&cb.tipo==='Aluguel'&&conIds.has(cb.contratoId)&&refData(cb).substring(0,4)===String(ano))
+    .sort((a,b)=>refData(a).localeCompare(refData(b))||(a.mes||'').localeCompare(b.mes||''));
+  if(!cobs.length){alert('Nenhum aluguel recebido em '+ano+' para o imóvel selecionado.');return;}
+  const conOf=id=>cons.find(c=>c.id===id);
+  const cpfProp=(cons.find(c=>c.cpfProp)||{}).cpfProp||'';
+  const avisos=[];
+  if(!cpfProp)avisos.push('CPF/CNPJ do proprietário não está cadastrado no contrato.');
+  // agrupa por imóvel
+  const grupos=new Map();
+  cobs.forEach(cb=>{const c=conOf(cb.contratoId);const k=_infNorm(c.endereco||c.inquilino);if(!grupos.has(k))grupos.set(k,{endereco:c.endereco||'–',contratos:new Map(),linhas:[]});const g=grupos.get(k);g.contratos.set(c.id,c);g.linhas.push(cb);});
+  const T={alug:0,adm:0,desp:0,extra:0,liq:0,alugPF:0,admPF:0,alugPJ:0,admPJ:0,alugND:0,admND:0};
+  const tiposTaxa=new Set();let temDesc=false;
+  const blocos=[...grupos.values()].map(g=>{
+    const t={alug:0,adm:0,desp:0,extra:0,liq:0};
+    const locs=[...g.contratos.values()].sort((a,b)=>(a.inicio||'').localeCompare(b.inicio||''));
+    locs.forEach(c=>{if(!_tipoDoc(c.cpfInq))avisos.push(`CPF/CNPJ do inquilino ${c.inquilino||''} não está cadastrado.`);});
+    const _remb=cb=>(cb.reembolsos||[]).filter(r=>r.origem!=='inquilino').reduce((a,r)=>a+(+r.valor||0),0);
+    const showDesp=g.linhas.some(cb=>_remb(cb)>0),showExtra=g.linhas.some(cb=>+(cb.repasseExtraValor||0)>0);
+    const rows=g.linhas.map(cb=>{
+      const c=conOf(cb.contratoId);const tp=_tipoDoc(c.cpfInq);
+      const remb=(cb.reembolsos||[]).filter(r=>r.origem!=='inquilino').reduce((a,r)=>a+(+r.valor||0),0);
+      const imobTot=cb.repasse?+(cb.repasse.imob||0):0;
+      const adm=Math.max(0,imobTot-remb);
+      const propBase=cb.repasse?+(cb.repasse.prop||0):+(cb.valor||0);
+      const extra=+(cb.repasseExtraValor||0);
+      const alug=propBase+imobTot;            // aluguel recebido do inquilino (já com eventual desconto)
+      const liq=propBase+extra;               // o que foi repassado ao proprietário
+      if(cb.repasse?.tipo)tiposTaxa.add(cb.repasse.tipo);
+      if(+(cb.descontoAplicado||0)>0)temDesc=true;
+      t.alug+=alug;t.adm+=adm;t.desp+=remb;t.extra+=extra;t.liq+=liq;
+      if(tp==='PF'){T.alugPF+=alug;T.admPF+=adm;}else if(tp==='PJ'){T.alugPJ+=alug;T.admPJ+=adm;}else{T.alugND+=alug;T.admND+=adm;}
+      return`<tr><td>${MF(cb.mes)}</td><td>${FD(cb.dataPago)}</td><td class="n">${R(alug)}</td><td class="n">${adm?'− '+R(adm):'–'}</td>${showDesp?`<td class="n">${remb?'− '+R(remb):'–'}</td>`:''}${showExtra?`<td class="n">${extra?'+ '+R(extra):'–'}</td>`:''}<td class="n b">${R(liq)}</td><td>${cb.repasseRealizado&&cb.dataRepasse?FD(cb.dataRepasse):(cb.repasseRealizado?'Sim':'Pendente')}</td></tr>`;
+    }).join('');
+    Object.keys(t).forEach(k=>T[k]+=t[k]);
+    const locHtml=locs.map(c=>{const tp=_tipoDoc(c.cpfInq);return`<div class="loc"><strong>${c.inquilino||'–'}</strong> · ${tp==='PJ'?'CNPJ':tp==='PF'?'CPF':'CPF/CNPJ'}: ${c.cpfInq||'<span class="falta">não informado</span>'} · ${tp==='PJ'?'Pessoa jurídica':tp==='PF'?'Pessoa física':'tipo não identificado'} · contrato de ${FD(c.inicio)} a ${FD(c.fim)}${c.encerrado?' (encerrado)':''}</div>`;}).join('');
+    return`<div class="bloco">
+      <div class="campo"><span>Imóvel</span><strong>${g.endereco}</strong></div>
+      <div class="campo"><span>Locatário(s)</span><div>${locHtml}</div></div>
+      <table><thead><tr><th>Competência</th><th>Recebido em</th><th class="n">Aluguel recebido</th><th class="n">Taxa de adm.</th>${showDesp?'<th class="n">Despesas pagas*</th>':''}${showExtra?'<th class="n">Outros repasses**</th>':''}<th class="n">Líquido repassado</th><th>Repasse em</th></tr></thead>
+      <tbody>${rows}</tbody>
+      <tfoot><tr><td colspan="2">Total do imóvel</td><td class="n">${R(t.alug)}</td><td class="n">${t.adm?'− '+R(t.adm):'–'}</td>${showDesp?`<td class="n">${t.desp?'− '+R(t.desp):'–'}</td>`:''}${showExtra?`<td class="n">${t.extra?'+ '+R(t.extra):'–'}</td>`:''}<td class="n">${R(t.liq)}</td><td></td></tr></tfoot></table>
+    </div>`;
   }).join('');
   let notaTaxa='';
-  if(tiposRepasse.has('primeiro')&&tiposRepasse.has('normal'))notaTaxa='50% no primeiro aluguel do contrato + 10% nos demais meses';
-  else if(tiposRepasse.has('primeiro'))notaTaxa='50% sobre o aluguel (primeiro mês de locação)';
-  else if(tiposRepasse.has('normal'))notaTaxa='10% sobre o valor do aluguel';
+  if(tiposTaxa.has('primeiro')&&tiposTaxa.has('normal'))notaTaxa='50% no primeiro aluguel do contrato e 10% nos demais meses';
+  else if(tiposTaxa.has('primeiro'))notaTaxa='50% no primeiro aluguel do contrato';
+  else if(tiposTaxa.has('normal'))notaTaxa='10% sobre o aluguel';
+  const temPJ=T.alugPJ>0,temPF=T.alugPF>0,temND=T.alugND>0;
+  const propPJ=_tipoDoc(cpfProp)==='PJ';
+  const linhaIR=(rot,al,ad,orient)=>`<tr><td><strong>${rot}</strong><br><span class="peq">${orient}</span></td><td class="n">${R(al)}</td><td class="n">${R(ad)}</td><td class="n b">${R(al-ad)}</td></tr>`;
+  const resumoPJ=`<table class="ir"><thead><tr><th>Item</th><th class="n">Valor no ano</th></tr></thead><tbody>
+    <tr><td><strong>Receita bruta de aluguéis</strong><br><span class="peq">Receita da empresa proprietária, mês a mês conforme a tabela acima.</span></td><td class="n b">${R(T.alug)}</td></tr>
+    <tr><td><strong>Taxa de administração paga à imobiliária</strong><br><span class="peq">Despesa da empresa proprietária (comprovada por este informe e pelas notas fiscais da administradora).</span></td><td class="n">${R(T.adm)}</td></tr>
+    ${T.desp?`<tr><td><strong>Despesas pagas pela administradora por conta da empresa</strong></td><td class="n">${R(T.desp)}</td></tr>`:''}
+    </tbody></table><p class="peq" style="margin-top:4px">Proprietário pessoa jurídica: o tratamento tributário (Simples, lucro presumido ou real) é definido pela contabilidade da empresa.</p>`;
+  const resumoIR=propPJ?resumoPJ:`<table class="ir"><thead><tr><th>Origem do rendimento</th><th class="n">Aluguel bruto</th><th class="n">Taxa de adm. (dedutível)</th><th class="n">Valor tributável</th></tr></thead><tbody>
+    ${temPF?linhaIR('Recebido de pessoa física',T.alugPF,T.admPF,'Ficha "Rendimentos tributáveis recebidos de pessoa física" (carnê-leão), mês a mês, pela data do recebimento.'):''}
+    ${temPJ?linhaIR('Recebido de pessoa jurídica',T.alugPJ,T.admPJ,'Ficha "Rendimentos tributáveis recebidos de pessoa jurídica". O imposto retido na fonte consta no comprovante emitido pelo próprio locatário (empresa).'):''}
+    ${temND?linhaIR('Locatário sem CPF/CNPJ cadastrado',T.alugND,T.admND,'Complete o cadastro do inquilino para saber se é PF ou PJ.'):''}
+  </tbody><tfoot><tr><td>Total</td><td class="n">${R(T.alug)}</td><td class="n">${R(T.adm)}</td><td class="n">${R(T.alug-T.adm)}</td></tr></tfoot></table>`;
   const html=`<!DOCTYPE html><html lang="pt-BR"><head><meta charset="UTF-8">
-  <title>Informe de Rendimentos — ${propNome} — ${ano}</title>
+  <title>Informe de Rendimentos de Aluguéis — ${propNome} — ${ano}</title>
   <style>
     *{box-sizing:border-box;margin:0;padding:0}
     body{font-family:'Segoe UI',Arial,sans-serif;color:#1f2937;background:#dbe0e6;padding-top:64px}
     @page{size:A4;margin:0}
-    .page{position:relative;width:210mm;min-height:297mm;margin:20px auto;padding:0 18mm 18mm;background:#fff;box-shadow:0 2px 14px rgba(0,0,0,.15)}
-    .tb-header{display:block;width:calc(100% + 36mm);margin:0 -18mm 16px;-webkit-print-color-adjust:exact;print-color-adjust:exact}
-    .tb-footer{display:block;width:calc(100% + 36mm);margin:24px -18mm 0;-webkit-print-color-adjust:exact;print-color-adjust:exact}
-    .content{position:relative;z-index:1}
-    h1{text-align:center;font-size:16px;font-weight:800;letter-spacing:.3px;margin-bottom:18px;color:#1f2937}
-    .linha{margin-bottom:5px;font-size:12px;line-height:1.4}
-    .esp{height:10px}
-    ul.meses{list-style:none;margin:8px 0 12px;padding:0}
-    ul.meses li{font-size:12px;margin-bottom:5px;padding-left:14px;position:relative;line-height:1.4}
-    ul.meses li:before{content:'–';position:absolute;left:0}
-    ul.resumo{list-style:none;margin:6px 0 12px;padding:0}
-    ul.resumo li{font-size:12px;margin-bottom:7px;padding-left:20px;position:relative;line-height:1.4}
-    ul.resumo li:before{content:'●';color:#c9a24b;font-size:8px;position:absolute;left:4px;top:6px}
-    .total-liquido{font-size:13px;font-weight:800;color:#1f2937;margin:12px 0 18px}
-    .declaracao{margin:0 0 20px;font-size:11.5px;color:#374151;line-height:1.5}
-    .assinatura{text-align:center;margin:36px 0 10px}
-    .assinatura .linha-ass{width:320px;margin:0 auto 6px;border-top:1px solid #1f2937}
-    .assinatura strong{display:block;font-size:12px}
-    .assinatura span{display:block;font-size:11px;color:#4b5563}
+    .page{position:relative;width:210mm;min-height:297mm;margin:20px auto;padding:0 14mm 14mm;background:#fff;box-shadow:0 2px 14px rgba(0,0,0,.15)}
+    .tb-header{display:block;width:calc(100% + 28mm);margin:0 -14mm 12px;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+    .tb-footer{display:block;width:calc(100% + 28mm);margin:18px -14mm 0;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+    h1{text-align:center;font-size:15px;font-weight:800;letter-spacing:.3px;color:#1e3a8a}
+    .sub{text-align:center;font-size:11px;color:#4b5563;margin:3px 0 14px}
+    .sec{margin-bottom:12px;page-break-inside:avoid}
+    .sec-t{font-size:10.5px;font-weight:800;color:#fff;background:#1e3a8a;padding:4px 8px;border-radius:3px;margin-bottom:6px;letter-spacing:.3px;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+    .grid{display:grid;grid-template-columns:2fr 1fr;gap:4px 14px}
+    .campo{font-size:11px;margin-bottom:5px}
+    .campo span{display:block;font-size:9px;text-transform:uppercase;letter-spacing:.4px;color:#6b7280;font-weight:700}
+    .loc{font-size:10.5px;margin-bottom:2px}
+    .falta{color:#b91c1c;font-weight:700}
+    .bloco{border:1px solid #e5e7eb;border-radius:6px;padding:8px 10px;margin-bottom:10px;page-break-inside:avoid}
+    table{width:100%;border-collapse:collapse;font-size:9.8px;margin-top:6px}
+    th{background:#eef2ff;color:#1e3a8a;font-size:8.4px;text-transform:uppercase;letter-spacing:.2px;padding:5px 4px;text-align:left;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+    td{padding:4px 4px;border-bottom:1px solid #f1f5f9;vertical-align:top}
+    tfoot td{font-weight:800;border-top:1.5px solid #1e3a8a;border-bottom:none;background:#f8fafc;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+    .n{text-align:right;white-space:nowrap}.b{font-weight:700}
+    .peq{font-size:9px;color:#6b7280;font-weight:400}
+    .totais{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:4px}
+    .tot{border:1px solid #e5e7eb;border-radius:6px;padding:6px 8px}
+    .tot span{display:block;font-size:8.5px;text-transform:uppercase;color:#6b7280;font-weight:700;letter-spacing:.3px}
+    .tot strong{font-size:13px;color:#1f2937}
+    .tot.dest{background:#ecfdf5;border-color:#a7f3d0;-webkit-print-color-adjust:exact;print-color-adjust:exact}.tot.dest strong{color:#047857}
+    .ext{font-size:9.5px;color:#4b5563;margin-top:4px}
+    .notas{font-size:9px;color:#4b5563;line-height:1.45}
+    .notas li{margin:0 0 2px 14px}
+    .declaracao{font-size:10.5px;color:#374151;line-height:1.5;margin:10px 0 6px}
+    .assinatura{text-align:center;margin:30px 0 4px}
+    .assinatura .linha-ass{width:300px;margin:0 auto 5px;border-top:1px solid #1f2937}
+    .assinatura strong{display:block;font-size:11px}.assinatura span{display:block;font-size:10px;color:#4b5563}
     .no-print{position:fixed;top:0;left:0;right:0;background:#1e3a8a;color:#fff;padding:10px 20px;display:flex;justify-content:space-between;align-items:center;font-size:13px;font-weight:600;z-index:999;box-shadow:0 2px 8px rgba(0,0,0,.25)}
     .no-print button{border:none;border-radius:6px;padding:6px 16px;font-size:12px;font-weight:700;cursor:pointer;margin-left:8px}
-    @media print{
-      body{background:#fff;padding-top:0}
-      .no-print{display:none!important}
-      .page{margin:0;box-shadow:none}
-    }
-  </style>
-  </head><body>
+    .avisos{max-width:210mm;margin:0 auto;background:#fef3c7;border:1px solid #f59e0b;color:#78350f;border-radius:6px;padding:8px 12px;font-size:12px}
+    @media print{body{background:#fff;padding-top:0}.no-print,.avisos{display:none!important}.page{margin:0;box-shadow:none}}
+  </style></head><body>
   <div class="no-print">
     <span>📜 Informe de Rendimentos — ${propNome} — ${ano}</span>
     <div>
@@ -5227,38 +5317,46 @@ function gerarInformeRendimentos(){
       <button onclick="window.close()" style="background:rgba(255,255,255,.15);color:#fff;border:1px solid rgba(255,255,255,.4)">✕ Fechar</button>
     </div>
   </div>
+  ${avisos.length?`<div class="avisos"><strong>Antes de enviar ao proprietário, complete o cadastro:</strong><br>${[...new Set(avisos)].join('<br>')}<br><em>(este aviso não sai na impressão)</em></div>`:''}
   <div class="page">
     <img class="tb-header" src="${TIMBRADO_HEADER_B64}">
-    <div class="content">
-      <h1>INFORME DE RENDIMENTOS – LOCAÇÃO</h1>
-      <p class="linha">${EMPRESA.razaoSocial} | CNPJ: ${EMPRESA.cnpj}</p>
-      <div class="esp"></div>
-      <p class="linha"><strong>Proprietário:</strong> ${propNome}</p>
-      ${c.cpfProp?`<p class="linha">CPF/CNPJ: ${c.cpfProp}</p>`:''}
-      <div class="esp"></div>
-      <p class="linha"><strong>Imóvel:</strong> ${c.endereco||'–'}</p>
-      <div class="esp"></div>
-      <p class="linha"><strong>Período:</strong> ${ano}</p>
-      <div class="esp"></div>
-      <p class="linha" style="font-weight:700">Resumo financeiro:</p>
-      <ul class="meses">${linhas}</ul>
-      <ul class="resumo">
-        <li>Total bruto de aluguéis recebidos: <strong>${R(totBruto)}</strong> (${extensoReais(totBruto)})</li>
-        ${totDesc>0?`<li>Descontos concedidos ao inquilino: <strong>-${R(totDesc)}</strong> (${extensoReais(totDesc)})</li>`:''}
-        ${totImobPura>0?`<li>Taxa de administração retida: <strong>${R(totImobPura)}</strong> (${extensoReais(totImobPura)})${notaTaxa?`<br><span style="font-size:10.5px;color:#6b7280">- ${notaTaxa}</span>`:''}</li>`:''}
-        ${totRemb>0?`<li>Despesas/reembolsos retidos pela imobiliária: <strong>-${R(totRemb)}</strong> (${extensoReais(totRemb)})</li>`:''}
-        ${totRepExtra>0?`<li>Outros valores repassados ao proprietário (ex.: IPTU): <strong>+${R(totRepExtra)}</strong> (${extensoReais(totRepExtra)})</li>`:''}
-      </ul>
-      <p class="total-liquido">Total líquido repassado ao proprietário: ${R(totLiquido)} (${extensoReais(totLiquido)})</p>
-      <p class="declaracao">Declaro que os valores acima correspondem aos recebimentos e repasses realizados pela administradora referente ao imóvel acima identificado.</p>
-      <p class="linha">Vila Velha/ES, ${dataExtenso(new Date())}.</p>
-      <div class="assinatura">
-        <div class="linha-ass"></div>
-        <strong>${EMPRESA.razaoSocial}</strong>
-        <span>CRECI ${EMPRESA.creciJ} | CNPJ: ${EMPRESA.cnpj}</span>
-        <span style="margin-top:4px">${EMPRESA.corretor}</span>
-        <span>CRECI ${EMPRESA.creciCorretor} | CPF ${EMPRESA.cpfCorretor}</span>
+    <h1>INFORME DE RENDIMENTOS DE ALUGUÉIS</h1>
+    <div class="sub">Ano-calendário ${ano} · valores pela data de recebimento (regime de caixa)</div>
+    <div class="sec"><div class="sec-t">1. ADMINISTRADORA (FONTE DAS INFORMAÇÕES)</div>
+      <div class="grid"><div class="campo"><span>Razão social</span>${EMPRESA.razaoSocial}</div><div class="campo"><span>CNPJ</span>${EMPRESA.cnpj}</div>
+      <div class="campo"><span>Endereço</span>${EMPRESA.endereco}</div><div class="campo"><span>CRECI</span>${EMPRESA.creciJ}</div></div>
+    </div>
+    <div class="sec"><div class="sec-t">2. PROPRIETÁRIO (BENEFICIÁRIO DOS RENDIMENTOS)</div>
+      <div class="grid"><div class="campo"><span>Nome / razão social</span><strong>${propNome}</strong></div><div class="campo"><span>${_tipoDoc(cpfProp)==='PJ'?'CNPJ':'CPF'}</span>${cpfProp||'<span class="falta">não informado</span>'}</div></div>
+    </div>
+    <div class="sec" style="page-break-inside:auto"><div class="sec-t">3. ALUGUÉIS RECEBIDOS E REPASSADOS, MÊS A MÊS</div>${blocos}</div>
+    <div class="sec"><div class="sec-t">4. TOTAIS DO ANO</div>
+      <div class="totais">
+        <div class="tot"><span>Aluguel bruto recebido</span><strong>${R(T.alug)}</strong></div>
+        <div class="tot"><span>Taxa de administração</span><strong>${R(T.adm)}</strong></div>
+        <div class="tot"><span>Imposto retido pela administradora</span><strong>R$ 0,00</strong></div>
+        <div class="tot dest"><span>Líquido repassado</span><strong>${R(T.liq)}</strong></div>
       </div>
+      <div class="ext">Aluguel bruto: ${extensoReais(T.alug)}. Taxa de administração${notaTaxa?' ('+notaTaxa+')':''}: ${extensoReais(T.adm)}.${T.desp?` Despesas pagas por conta do proprietário: ${R(T.desp)}.`:''}${T.extra?` Outros valores repassados: ${R(T.extra)}.`:''}</div>
+    </div>
+    <div class="sec"><div class="sec-t">5. ${propPJ?'RESUMO PARA A CONTABILIDADE DO PROPRIETÁRIO (PESSOA JURÍDICA)':'RESUMO PARA A DECLARAÇÃO DO IMPOSTO DE RENDA (PESSOA FÍSICA)'}</div>${resumoIR}</div>
+    <div class="sec"><div class="sec-t">6. INFORMAÇÕES COMPLEMENTARES</div>
+      <ul class="notas">
+        <li>Valores considerados pela data em que o aluguel foi pago (regime de caixa). Aluguel de um mês pago no ano seguinte entra no informe do ano do pagamento.</li>
+        ${propPJ?'':'<li>A taxa de administração (comissão) paga à imobiliária pode ser excluída do aluguel tributável. IPTU, condomínio e outras despesas pagas pelo próprio proprietário não constam aqui; confira com seu contador o que pode ser deduzido.</li>'}
+        ${T.desp?'<li>* Despesas pagas: valores descontados do repasse para pagar despesas do proprietário (ex.: manutenção).</li>':''}${T.extra?'<li>** Outros repasses: valores que não são aluguel, como IPTU cobrado do inquilino e repassado.</li>':''}
+        ${temDesc?'<li>Em alguns meses houve desconto concedido ao inquilino; o aluguel recebido já está com o desconto.</li>':''}
+        <li>A administradora não reteve imposto de renda na fonte. ${temPJ&&!propPJ?'Quando o locatário é empresa e o proprietário é pessoa física, a retenção do imposto e o comprovante são de responsabilidade do locatário.':''}</li>
+        <li>Estes valores são os mesmos informados pela administradora à Receita Federal na DIMOB (Declaração de Informações sobre Atividades Imobiliárias).</li>
+      </ul>
+    </div>
+    <p class="declaracao">Declaramos que as informações acima correspondem aos aluguéis recebidos e aos repasses feitos por esta administradora no ano-calendário ${ano}, referentes ao(s) imóvel(is) identificado(s).</p>
+    <p class="campo">Vila Velha/ES, ${dataExtenso(new Date())}.</p>
+    <div class="assinatura">
+      <div class="linha-ass"></div>
+      <strong>${EMPRESA.razaoSocial}</strong>
+      <span>CRECI ${EMPRESA.creciJ} | CNPJ: ${EMPRESA.cnpj}</span>
+      <span style="margin-top:3px">${EMPRESA.corretor} · CRECI ${EMPRESA.creciCorretor}</span>
     </div>
     <img class="tb-footer" src="${TIMBRADO_FOOTER_B64}">
   </div>
@@ -5984,56 +6082,83 @@ function shareRelInadimplencia(){
   ].filter(l=>l!=='');
   enviarWhatsApp(linhas.join('\n'));
 }
+// Dados do relatório Vencimentos & Reajustes — considera SÓ contratos vigentes (não encerrados).
+function dadosRelVencimentos(){
+  const vig=D.c.filter(c=>!c.encerrado);
+  const norm=t=>(t||'').trim().toUpperCase().replace(/\s+/g,' ');
+  // outro contrato vigente do mesmo imóvel e inquilino que começou depois (renovação já cadastrada)
+  const renovacaoDe=c=>vig.find(x=>x.id!==c.id&&norm(x.endereco)===norm(c.endereco)&&norm(x.inquilino)===norm(c.inquilino)&&(x.inicio||'')>(c.inicio||''));
+  const encerrando=vig.filter(c=>c.fim&&DA(c.fim)>=0&&DA(c.fim)<=90&&!renovacaoDe(c)).sort((a,b)=>DA(a.fim)-DA(b.fim));
+  const vencidos=vig.filter(c=>c.fim&&DA(c.fim)<0).map(c=>({c,nova:renovacaoDe(c)})).sort((a,b)=>DA(a.c.fim)-DA(b.c.fim));
+  const comReaj=vig.filter(c=>!renovacaoDe(c)).map(c=>({c,i:infoReajuste(c)})).filter(x=>x.i);
+  const reajAtrasados=comReaj.filter(x=>x.i.pendentes.length).sort((a,b)=>a.i.ultimoPendente.localeCompare(b.i.ultimoPendente));
+  const reajProximos=comReaj.filter(x=>x.i.prox&&DA(x.i.prox)<=90&&(!x.c.fim||x.i.prox<=x.c.fim)).sort((a,b)=>a.i.prox.localeCompare(b.i.prox));
+  const segVenc=vig.filter(c=>c.seguroVence&&DA(c.seguroVence)<=90).sort((a,b)=>DA(a.seguroVence)-DA(b.seguroVence));
+  return{encerrando,vencidos,reajAtrasados,reajProximos,segVenc};
+}
 function gerarRelVencimentos(){
-  const proxVenc=D.c.filter(c=>c.fim&&DA(c.fim)<=90&&DA(c.fim)>=0).sort((a,b)=>DA(a.fim)-DA(b.fim));
-  const reajustesDev=D.c.filter(c=>{const rd=calcReajusteDate(c);return rd&&DA(rd)<=0;});
-  const segVenc=D.c.filter(c=>c.seguroVence&&DA(c.seguroVence)<=90&&DA(c.seguroVence)>=0);
-  let html=`<h2 style="margin-bottom:4px">Vencimentos & Reajustes</h2><p style="color:#666;font-size:13px;margin-bottom:20px">Gerado em ${new Date().toLocaleDateString('pt-BR')}</p>`;
-  html+=`<div class="section"><h3>📋 Contratos Encerrando — próximos 90 dias</h3>`;
-  if(!proxVenc.length){html+=`<p style="color:#555">Nenhum contrato encerrando nos próximos 90 dias.</p>`;}
+  const{encerrando,vencidos,reajAtrasados,reajProximos,segVenc}=dadosRelVencimentos();
+  const end=c=>(c.endereco||'–').substring(0,40);
+  const cor=d=>d<=15?'#dc2626':d<=30?'#d97706':'#16a34a';
+  const vazio=t=>`<p style="color:#555">${t}</p>`;
+  let html=`<h2 style="margin-bottom:4px">Vencimentos & Reajustes</h2><p style="color:#666;font-size:13px;margin-bottom:6px">Gerado em ${new Date().toLocaleDateString('pt-BR')} · janela: hoje até ${FD(addMesesISO(TD(),3))}</p>
+  <p style="color:#666;font-size:11px;margin-bottom:16px">Considera apenas contratos vigentes. Contratos encerrados ou já renovados não entram. O reajuste é contado a partir do início do contrato atual (aniversário a cada período do contrato).</p>`;
+  html+=`<div class="section"><h3>📋 Contratos encerrando — próximos 90 dias (${encerrando.length})</h3>`;
+  if(!encerrando.length)html+=vazio('Nenhum contrato encerrando nos próximos 90 dias.');
   else{
-    html+=`<table><thead><tr><th>Inquilino</th><th>Endereço</th><th>Proprietário</th><th>Encerramento</th><th>Dias</th></tr></thead><tbody>`;
-    proxVenc.forEach(c=>{
-      const d=DA(c.fim);
-      const cor=d<=15?'#dc2626':d<=30?'#d97706':'#16a34a';
-      html+=`<tr><td><strong>${c.inquilino||'–'}</strong></td><td>${(c.endereco||'').substring(0,35)}</td><td>${c.proprietario||'–'}</td><td>${c.fim}</td><td><strong style="color:${cor}">${d} dias</strong></td></tr>`;
-    });
+    html+=`<table><thead><tr><th>Inquilino</th><th>Imóvel</th><th>Proprietário</th><th>Término</th><th>Faltam</th></tr></thead><tbody>`;
+    encerrando.forEach(c=>{const d=DA(c.fim);html+=`<tr><td><strong>${c.inquilino||'–'}</strong></td><td>${end(c)}</td><td>${c.proprietario||'–'}</td><td>${FD(c.fim)}</td><td><strong style="color:${cor(d)}">${d} dias</strong></td></tr>`;});
     html+=`</tbody></table>`;
   }
-  html+=`</div><div class="section"><h3>📈 Reajustes de Aluguel Pendentes</h3>`;
-  if(!reajustesDev.length){html+=`<p style="color:#555">Nenhum reajuste pendente.</p>`;}
+  html+=`</div>`;
+  if(vencidos.length){
+    html+=`<div class="section"><h3>⏰ Prazo já terminou e o contrato não foi finalizado (${vencidos.length})</h3><p style="font-size:11px">Renove ou use "Finalizar Locação". Se já existe contrato novo, finalize o antigo para ele sair das listas.</p>`;
+    html+=`<table><thead><tr><th>Inquilino</th><th>Imóvel</th><th>Término</th><th>Situação</th></tr></thead><tbody>`;
+    vencidos.forEach(({c,nova})=>{html+=`<tr><td><strong>${c.inquilino||'–'}</strong></td><td>${end(c)}</td><td>${FD(c.fim)}</td><td style="color:#dc2626">${nova?`Já existe contrato novo (início ${FD(nova.inicio)}) — finalize este`:`Vencido há ${Math.abs(DA(c.fim))} dias`}</td></tr>`;});
+    html+=`</tbody></table></div>`;
+  }
+  html+=`<div class="section"><h3>⚠️ Reajustes atrasados — data já passou e não há reajuste registrado (${reajAtrasados.length})</h3>`;
+  if(!reajAtrasados.length)html+=vazio('Nenhum reajuste atrasado.');
   else{
-    html+=`<table><thead><tr><th>Inquilino</th><th>Endereço</th><th>Índice</th><th>Data Reajuste</th><th>Valor Atual</th></tr></thead><tbody>`;
-    reajustesDev.forEach(c=>{const rd=calcReajusteDate(c);html+=`<tr><td><strong>${c.inquilino||'–'}</strong></td><td>${(c.endereco||'').substring(0,30)}</td><td>${c.reajusteIndice||'IGP-M'}</td><td><strong style="color:#d97706">${rd}</strong></td><td>${R2(c.valor||0)}</td></tr>`;});
+    html+=`<table><thead><tr><th>Inquilino</th><th>Imóvel</th><th>Índice</th><th>Data do reajuste</th><th>Atraso</th><th>Último registrado</th><th>Valor atual</th></tr></thead><tbody>`;
+    reajAtrasados.forEach(({c,i})=>{const d=Math.abs(DA(i.ultimoPendente));const extra=i.pendentes.length>1?`<br><span style="font-size:9.5px;color:#92400e">${i.pendentes.length} aniversários sem registro</span>`:'';html+=`<tr><td><strong>${c.inquilino||'–'}</strong></td><td>${end(c)}</td><td>${c.reajusteIndice||'IGP-M'}</td><td><strong style="color:#dc2626">${FD(i.ultimoPendente)}</strong>${extra}</td><td>${d} dias</td><td>${i.ultimo?FD(i.ultimo):'–'}</td><td>${R(c.valor||0)}</td></tr>`;});
+    html+=`</tbody></table><p style="font-size:10.5px">Se o valor já foi atualizado (por exemplo na renovação), abra o contrato e clique em "Já foi feito" para tirar da lista.</p>`;
+  }
+  html+=`</div><div class="section"><h3>📈 Reajustes nos próximos 90 dias (${reajProximos.length})</h3>`;
+  if(!reajProximos.length)html+=vazio('Nenhum reajuste previsto nos próximos 90 dias.');
+  else{
+    html+=`<table><thead><tr><th>Inquilino</th><th>Imóvel</th><th>Índice</th><th>Data do reajuste</th><th>Faltam</th><th>Valor atual</th></tr></thead><tbody>`;
+    reajProximos.forEach(({c,i})=>{const d=DA(i.prox);html+=`<tr><td><strong>${c.inquilino||'–'}</strong></td><td>${end(c)}</td><td>${c.reajusteIndice||'IGP-M'}</td><td><strong style="color:#d97706">${FD(i.prox)}</strong></td><td><strong style="color:${cor(d)}">${d} dias</strong></td><td>${R(c.valor||0)}</td></tr>`;});
     html+=`</tbody></table>`;
   }
   html+=`</div>`;
   if(segVenc.length){
-    html+=`<div class="section"><h3>🛡️ Seguros Vencendo — próximos 90 dias</h3><table><thead><tr><th>Inquilino</th><th>Endereço</th><th>Vencimento</th><th>Dias</th></tr></thead><tbody>`;
-    segVenc.forEach(c=>{const d=DA(c.seguroVence);html+=`<tr><td><strong>${c.inquilino||'–'}</strong></td><td>${c.endereco||'–'}</td><td>${c.seguroVence}</td><td><strong style="color:#d97706">${d} dias</strong></td></tr>`;});
+    html+=`<div class="section"><h3>🛡️ Seguros vencendo — próximos 90 dias (${segVenc.length})</h3><table><thead><tr><th>Inquilino</th><th>Imóvel</th><th>Vencimento</th><th>Dias</th></tr></thead><tbody>`;
+    segVenc.forEach(c=>{const d=DA(c.seguroVence);html+=`<tr><td><strong>${c.inquilino||'–'}</strong></td><td>${end(c)}</td><td>${FD(c.seguroVence)}</td><td><strong style="color:${d<0?'#dc2626':'#d97706'}">${d<0?'vencido há '+Math.abs(d):d} dias</strong></td></tr>`;});
     html+=`</tbody></table></div>`;
   }
   gerarPDF('Vencimentos & Reajustes',html);
 }
 function shareRelVencimentos(){
-  const proxVenc=D.c.filter(c=>c.fim&&DA(c.fim)<=90&&DA(c.fim)>=0).sort((a,b)=>DA(a.fim)-DA(b.fim));
-  const reajustesDev=D.c.filter(c=>{const rd=calcReajusteDate(c);return rd&&DA(rd)<=0;});
-  const segVenc=D.c.filter(c=>c.seguroVence&&DA(c.seguroVence)<=90&&DA(c.seguroVence)>=0);
+  const{encerrando,vencidos,reajAtrasados,reajProximos,segVenc}=dadosRelVencimentos();
+  const top=(arr,fn)=>[...arr.slice(0,5).map(fn),arr.length>5?`   _...e mais ${arr.length-5}_`:''];
   const linhas=[
     `📅 *Vencimentos & Reajustes — ImobGestão*`,
-    `📆 ${new Date().toLocaleDateString('pt-BR')}`,
+    `📆 ${new Date().toLocaleDateString('pt-BR')} (próximos 90 dias)`,
     ``,
-    `📋 *Contratos encerrando (90 dias): ${proxVenc.length}*`,
-    ...proxVenc.slice(0,3).map(c=>`   • ${c.inquilino||'–'} — ${DA(c.fim)} dias`),
-    proxVenc.length>3?`   _...e mais ${proxVenc.length-3} contratos_`:'',
+    `📋 *Contratos encerrando: ${encerrando.length}*`,
+    ...top(encerrando,c=>`   • ${c.inquilino||'–'} — ${FD(c.fim)} (${DA(c.fim)} dias)`),
+    vencidos.length?`\n⏰ *Prazo vencido sem finalizar: ${vencidos.length}*`:'',
     ``,
-    `📈 *Reajustes pendentes: ${reajustesDev.length}*`,
-    ...reajustesDev.slice(0,3).map(c=>`   • ${c.inquilino||'–'} (${c.reajusteIndice||'IGP-M'})`),
-    reajustesDev.length>3?`   _...e mais ${reajustesDev.length-3}_`:'',
+    `⚠️ *Reajustes atrasados: ${reajAtrasados.length}*`,
+    ...top(reajAtrasados,({c,i})=>`   • ${c.inquilino||'–'} — desde ${FD(i.ultimoPendente)} (${c.reajusteIndice||'IGP-M'})`),
+    ``,
+    `📈 *Reajustes próximos: ${reajProximos.length}*`,
+    ...top(reajProximos,({c,i})=>`   • ${c.inquilino||'–'} — ${FD(i.prox)} (${c.reajusteIndice||'IGP-M'})`),
     segVenc.length>0?`\n🛡️ *Seguros vencendo: ${segVenc.length}*`:'',
     ``,
     `_Gerado pelo ImobGestão_`
-  ].filter(l=>l!==undefined&&l!='');
+  ].filter(l=>l!==undefined&&l!=='');
   enviarWhatsApp(linhas.join('\n'));
 }
 
