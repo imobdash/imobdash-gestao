@@ -941,6 +941,23 @@ tr:hover td{background:color-mix(in srgb,var(--sf2) 70%,transparent);}
 </div>
 </div>
 
+<!-- MODAL: CORRIGIR DATAS DE PAGAMENTO -->
+<div class="mo" id="mdtpg">
+<div class="md" style="max-width:640px">
+  <div class="mh"><div><h2>📅 Datas de pagamento</h2><p style="font-size:12px;color:var(--dm);margin:0">Corrija a data em que cada parcela foi paga. Muda só a data; valores e repasses continuam iguais.</p></div><button class="mx" onclick="cM('mdtpg')">✕</button></div>
+  <div class="mb">
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">
+      <button class="btn bg bsm" onclick="dpUsarVenc(false)" title="Preenche com a data de vencimento só as parcelas marcadas">Usar vencimento nas marcadas</button>
+      <button class="btn bg bsm" onclick="dpMarcar(true)">Marcar todas</button>
+      <button class="btn bg bsm" onclick="dpMarcar(false)">Desmarcar todas</button>
+    </div>
+    <div id="dp-lista" style="max-height:52vh;overflow:auto;border:1px solid var(--bd);border-radius:8px"></div>
+    <p id="dp-info" style="font-size:11px;color:var(--dm);margin-top:8px"></p>
+    <div class="fa"><button class="btn bg" onclick="cM('mdtpg')">Cancelar</button><button class="btn bp" id="dp-salvar" onclick="dpSalvar()">✓ Salvar datas</button></div>
+  </div>
+</div>
+</div>
+
 <!-- MODAL: AJUSTAR CAUÇÃO -->
 <div class="mo" id="mcaut">
 <div class="md" style="max-width:440px">
@@ -2196,6 +2213,7 @@ function detail(id){
       <div class="ch">💰 Cobranças
         <div style="display:flex;gap:6px;align-items:center">
           ${cobsPago.length?`<button class="btn bg bsm" style="font-size:11px" onclick="(()=>{const el=document.getElementById('det-cobs-pagas-${id}');const btn=document.getElementById('det-cobs-btn-${id}');if(el.style.display==='none'){el.style.display='block';btn.textContent='Ocultar pagas ('+${cobsPago.length}+')';}else{el.style.display='none';btn.textContent='Ver pagas ('+${cobsPago.length}+')';}})()" id="det-cobs-btn-${id}">Ver pagas (${cobsPago.length})</button>`:''}
+          ${cobsPago.length?`<button class="btn bg bsm" style="font-size:11px" onclick="abrirDatasPagamento('${id}')" title="Corrigir a data de pagamento das parcelas pagas">📅 Datas de pgto</button>`:''}
           <button class="btn bg bsm" onclick="openNCobCon('${id}')">＋ Nova</button>
         </div>
       </div>
@@ -2497,7 +2515,7 @@ function cobItem(cb,inDetail=false,noBottomBorder=false){
     </div>
     <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;flex-shrink:0">
       <span class="chip ${s.cl}">${s.l}</span>
-      ${!cb.pago?`<button onclick="openPago('${cb.id}')" style="background:#16a34a;color:#fff;border:none;border-radius:7px;padding:7px 14px;font-size:13px;font-weight:700;cursor:pointer;white-space:nowrap;min-width:90px">✓ Marcar Pago</button>`:`<div style="display:flex;flex-direction:column;align-items:flex-end;gap:3px"><span style="font-size:11px;color:var(--gn);font-weight:600">✓ Pago ${FD(cb.dataPago)}</span><button class="btn bd2 bsm" style="font-size:10px;padding:2px 7px" onclick="estornarPagamento('${cb.id}')">↩ Estornar</button></div>`}
+      ${!cb.pago?`<button onclick="openPago('${cb.id}')" style="background:#16a34a;color:#fff;border:none;border-radius:7px;padding:7px 14px;font-size:13px;font-weight:700;cursor:pointer;white-space:nowrap;min-width:90px">✓ Marcar Pago</button>`:`<div style="display:flex;flex-direction:column;align-items:flex-end;gap:3px"><span style="font-size:11px;color:var(--gn);font-weight:600;cursor:pointer;text-decoration:underline dotted;text-underline-offset:2px" title="Clique para alterar a data do pagamento" onclick="abrirDatasPagamento('${cb.contratoId}','${cb.id}')">✓ Pago ${FD(cb.dataPago)} 📅</span><button class="btn bd2 bsm" style="font-size:10px;padding:2px 7px" onclick="estornarPagamento('${cb.id}')">↩ Estornar</button></div>`}
       <button class="btn bg bsm" onclick="openBoleto('${cb.id}')" title="${cb.boletoPath?'Ver/editar boleto':'Registrar boleto'}">📄</button>
       <button class="btn bg bsm" onclick="openEditCob('${cb.id}')" title="Editar repasse">✎</button>
       <button class="btn bd2 bsm" onclick="delCob('${cb.id}'${inDetail?`,'${cb.contratoId}'`:''})">🗑</button>
@@ -2536,7 +2554,7 @@ function cobSubItem(cb,inDetail=false){
     </div>
     <div style="display:flex;flex-direction:column;align-items:flex-end;gap:3px;flex-shrink:0">
       <span class="chip ${s.cl}">${s.l}</span>
-      ${!cb.pago?`<button onclick="openPago('${cb.id}')" style="background:#16a34a;color:#fff;border:none;border-radius:7px;padding:6px 12px;font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap">✓ Marcar Pago</button>`:`<span style="font-size:10px;color:var(--gn);font-weight:600">✓ Pago ${FD(cb.dataPago)}</span>`}
+      ${!cb.pago?`<button onclick="openPago('${cb.id}')" style="background:#16a34a;color:#fff;border:none;border-radius:7px;padding:6px 12px;font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap">✓ Marcar Pago</button>`:`<span style="font-size:10px;color:var(--gn);font-weight:600;cursor:pointer;text-decoration:underline dotted;text-underline-offset:2px" title="Clique para alterar a data do pagamento" onclick="abrirDatasPagamento('${cb.contratoId}','${cb.id}')">✓ Pago ${FD(cb.dataPago)} 📅</span>`}
       <button class="btn bg bsm" onclick="openEditCob('${cb.id}')">✎</button>
       <button class="btn bd2 bsm" onclick="delCob('${cb.id}'${inDetail?`,'${cb.contratoId}'`:''})">🗑</button>
     </div>
@@ -6193,6 +6211,60 @@ function shareRelVencimentos(){
     `_Gerado pelo ImobGestão_`
   ].filter(l=>l!==undefined&&l!=='');
   enviarWhatsApp(linhas.join('\n'));
+}
+
+// ══════════════════════════════════════════
+// CORRIGIR DATAS DE PAGAMENTO (parcelas já pagas)
+// Só altera cobrancas.data_pago. Valor, repasse e comprovantes não mudam.
+// ══════════════════════════════════════════
+let _dpCid=null;
+function abrirDatasPagamento(cid,focoId){
+  _dpCid=cid;
+  const c=D.c.find(x=>x.id===cid);
+  const cobs=D.cb.filter(x=>x.contratoId===cid&&x.pago).sort((a,b)=>(a.venc||'').localeCompare(b.venc||''));
+  if(!cobs.length){alert('Este contrato não tem parcelas pagas.');return;}
+  const datas=cobs.map(cb=>cb.dataPago).filter(Boolean);
+  const _cnt={};datas.forEach(d=>_cnt[d]=(_cnt[d]||0)+1);const repetidas=datas.filter(d=>_cnt[d]>1).length;
+  document.getElementById('dp-lista').innerHTML=`<table style="width:100%;border-collapse:collapse;font-size:12px">
+    <thead><tr style="background:var(--sf2);text-align:left"><th style="padding:6px 8px;width:28px"></th><th style="padding:6px 8px">Parcela</th><th style="padding:6px 8px">Vencimento</th><th style="padding:6px 8px">Pago em</th></tr></thead>
+    <tbody>${cobs.map(cb=>`<tr id="dp-row-${cb.id}" style="border-top:1px solid var(--bd);${cb.id===focoId?'background:var(--ag)':''}">
+      <td style="padding:5px 8px"><input type="checkbox" class="dp-ck" data-id="${cb.id}" ${!focoId||cb.id===focoId?'checked':''}></td>
+      <td style="padding:5px 8px"><div style="font-weight:600">${cb.descricao||cb.tipo||'Cobrança'}</div><div style="font-size:11px;color:var(--dm)">${R(cb.valor)}</div></td>
+      <td style="padding:5px 8px;white-space:nowrap">${FD(cb.venc)}</td>
+      <td style="padding:5px 8px"><input type="date" class="dp-in" data-id="${cb.id}" data-orig="${cb.dataPago||''}" data-venc="${cb.venc||''}" value="${cb.dataPago||''}" style="padding:4px 6px;background:var(--sf2);border:1px solid var(--bd);border-radius:6px;color:var(--te);font-size:12px"></td>
+    </tr>`).join('')}</tbody></table>`;
+  document.getElementById('dp-info').innerHTML=`${c?c.inquilino+' · ':''}${cobs.length} parcela(s) paga(s)${repetidas?` · <strong style="color:var(--ye)">${repetidas} com a mesma data de outra parcela</strong>`:''}. A data de pagamento define em que ano o aluguel entra no Informe de Rendimentos.`;
+  oM('mdtpg');
+  if(focoId)setTimeout(()=>{const r=document.getElementById('dp-row-'+focoId);if(r){r.scrollIntoView({block:'center'});const i=r.querySelector('.dp-in');if(i)i.focus();}},60);
+}
+function dpMarcar(v){document.querySelectorAll('#dp-lista .dp-ck').forEach(k=>k.checked=v);}
+function dpUsarVenc(){
+  let n=0;
+  document.querySelectorAll('#dp-lista .dp-ck').forEach(k=>{if(!k.checked)return;const i=document.querySelector(`#dp-lista .dp-in[data-id="${k.dataset.id}"]`);if(i&&i.dataset.venc){i.value=i.dataset.venc;n++;}});
+  if(!n)alert('Marque as parcelas que devem receber a data de vencimento.');
+}
+async function dpSalvar(){
+  const mud=[...document.querySelectorAll('#dp-lista .dp-in')].filter(i=>i.value!==i.dataset.orig);
+  if(!mud.length){cM('mdtpg');return;}
+  if(mud.some(i=>!i.value)){alert('Toda parcela paga precisa ter uma data de pagamento. Preencha a data ou desfaça a alteração.');return;}
+  const hoje=TD();
+  if(mud.some(i=>i.value>hoje)&&!await uiConfirm('Há data de pagamento no futuro. Salvar mesmo assim?','Salvar'))return;
+  const anos=new Set();mud.forEach(i=>{if(i.dataset.orig)anos.add(i.dataset.orig.substring(0,4));anos.add(i.value.substring(0,4));});
+  if(!await uiConfirm(`Alterar a data de pagamento de ${mud.length} parcela(s)?\n\nValores e repasses não mudam. Isso afeta os relatórios por data de pagamento e o Informe de Rendimentos de ${[...anos].sort().join(' e ')}.`,'✓ Salvar datas'))return;
+  const btn=document.getElementById('dp-salvar');if(btn){btn.disabled=true;btn.textContent='Salvando...';}
+  let ok=0;const erros=[];
+  for(const i of mud){
+    const{data,error}=await sb.from('cobrancas').update({data_pago:i.value}).eq('id',i.dataset.id).select('id');
+    if(error||!data||!data.length){erros.push(error?error.message:'nenhuma linha alterada');continue;}
+    const ci=D.cb.findIndex(x=>x.id===i.dataset.id);if(ci>=0)D.cb[ci].dataPago=i.value;
+    ok++;
+  }
+  if(btn){btn.disabled=false;btn.textContent='✓ Salvar datas';}
+  cM('mdtpg');
+  if(typeof renderCobrancas==='function')renderCobrancas();
+  renderDash();
+  if(_dpCid&&document.getElementById('det-cobs-pagas-'+_dpCid))detail(_dpCid);
+  if(erros.length)alert(`${ok} data(s) alterada(s). ${erros.length} não foram salvas: ${erros[0]}\n\nSaia e entre de novo na conta e tente outra vez.`);
 }
 
 async function estornarPagamento(id){
