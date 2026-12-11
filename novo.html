@@ -5170,6 +5170,7 @@ function renderRelatorios(){
             <select id="inf-con" style="width:100%;padding:6px;background:var(--sf2);border:1px solid var(--bd);border-radius:6px;color:var(--te);font-size:12px">
               <option value="">– Escolha um proprietário primeiro –</option>
             </select>
+            <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--dm);margin-top:8px;cursor:pointer"><input type="checkbox" id="inf-nr"> Proprietário mora fora do Brasil (não residente fiscal)</label>
           </div>
           <div style="display:flex;gap:7px;flex-wrap:wrap">
             <button class="btn bg" onclick="gerarInformeRendimentos()">📜 Gerar Informe</button>
@@ -5187,6 +5188,7 @@ function atualizarContratosInforme(){
   if(!propSel){conSel.innerHTML='<option value="">– Escolha um proprietário primeiro –</option>';return;}
   const cons=D.c.filter(c=>_infNorm(c.proprietario)===_infNorm(propSel));
   if(!cons.length){conSel.innerHTML='<option value="">Nenhum imóvel encontrado</option>';return;}
+  const nr=document.getElementById('inf-nr');if(nr)nr.checked=cons.some(c=>/n[ãa]o[\s-]*residente/i.test(c.obs||''));
   // um item por imóvel (contratos renovados do mesmo endereço ficam juntos)
   const imoveis=new Map();
   cons.forEach(c=>{const k=_infNorm(c.endereco||c.inquilino);if(!imoveis.has(k))imoveis.set(k,c.endereco||c.inquilino||'Imóvel');});
@@ -5218,56 +5220,86 @@ function gerarInformeRendimentos(){
   // agrupa por imóvel
   const grupos=new Map();
   cobs.forEach(cb=>{const c=conOf(cb.contratoId);const k=_infNorm(c.endereco||c.inquilino);if(!grupos.has(k))grupos.set(k,{endereco:c.endereco||'–',contratos:new Map(),linhas:[]});const g=grupos.get(k);g.contratos.set(c.id,c);g.linhas.push(cb);});
-  const T={alug:0,adm:0,desp:0,extra:0,liq:0,alugPF:0,admPF:0,alugPJ:0,admPJ:0,alugND:0,admND:0};
-  const tiposTaxa=new Set();let temDesc=false;
+  // Descontos cuja descrição indica encargo de condomínio do proprietário (fundo de reserva, taxa extra...)
+  const CONDRX=/fundo|reserva|taxa\s*extra|condom|cota\s*extra|chamada\s*de\s*capital|rateio/i;
+  const naoRes=!!document.getElementById('inf-nr')?.checked;
+  const T={contr:0,abat:0,cond:0,adm:0,desp:0,extra:0,liq:0,trib:0};
+  const tiposLoc=new Set();
+  const tiposTaxa=new Set();
+  const nomes={abat:new Set(),cond:new Set(),extra:new Set(),desp:new Set()};
+  const mesesNR=[];
   const blocos=[...grupos.values()].map(g=>{
-    const t={alug:0,adm:0,desp:0,extra:0,liq:0};
+    const t={contr:0,abat:0,cond:0,adm:0,desp:0,extra:0,liq:0,trib:0};
     const locs=[...g.contratos.values()].sort((a,b)=>(a.inicio||'').localeCompare(b.inicio||''));
     locs.forEach(c=>{if(!_tipoDoc(c.cpfInq))avisos.push(`CPF/CNPJ do inquilino ${c.inquilino||''} não está cadastrado.`);});
-    const _remb=cb=>(cb.reembolsos||[]).filter(r=>r.origem!=='inquilino').reduce((a,r)=>a+(+r.valor||0),0);
-    const showDesp=g.linhas.some(cb=>_remb(cb)>0),showExtra=g.linhas.some(cb=>+(cb.repasseExtraValor||0)>0);
-    const rows=g.linhas.map(cb=>{
-      const c=conOf(cb.contratoId);const tp=_tipoDoc(c.cpfInq);
-      const remb=(cb.reembolsos||[]).filter(r=>r.origem!=='inquilino').reduce((a,r)=>a+(+r.valor||0),0);
+    const calc=cb=>{
+      const rembItens=(cb.reembolsos||[]).filter(r=>r.origem!=='inquilino');
+      const remb=rembItens.reduce((a,r)=>a+(+r.valor||0),0);
       const imobTot=cb.repasse?+(cb.repasse.imob||0):0;
       const adm=Math.max(0,imobTot-remb);
       const propBase=cb.repasse?+(cb.repasse.prop||0):+(cb.valor||0);
       const extra=+(cb.repasseExtraValor||0);
-      const alug=propBase+imobTot;            // aluguel recebido do inquilino (já com eventual desconto)
-      const liq=propBase+extra;               // o que foi repassado ao proprietário
+      let cond=0,abat=0;
+      (cb.descontosAplicados||[]).forEach(d=>{const v=+d.valor||0;if(CONDRX.test(d.desc||'')){cond+=v;nomes.cond.add(d.desc);}else{abat+=v;nomes.abat.add(d.desc||'Desconto');}});
+      const resto=+(cb.descontoAplicado||0)-(cond+abat);if(resto>0.005){abat+=resto;nomes.abat.add(cb.descontoDesc||'Desconto');}
+      if(extra)nomes.extra.add(cb.repasseExtraDesc||'Repasse extra');
+      rembItens.forEach(r=>nomes.desp.add(r.desc||'Despesa'));
+      const contr=propBase+imobTot+cond+abat;     // aluguel cheio do contrato no mês
+      const liq=propBase+extra;                    // o que foi repassado ao proprietário
+      const trib=contr-abat-cond-adm;              // aluguel líquido (base do imposto)
+      return{remb,adm,extra,cond,abat,contr,liq,trib};
+    };
+    const vals=g.linhas.map(calc);
+    const show={abat:vals.some(v=>v.abat>0),cond:vals.some(v=>v.cond>0),desp:vals.some(v=>v.remb>0),extra:vals.some(v=>v.extra>0)};
+    const neg=v=>v?'− '+R(v):'–',pos=v=>v?'+ '+R(v):'–';
+    const rows=g.linhas.map((cb,ix)=>{
+      const v=vals[ix];const c=conOf(cb.contratoId);tiposLoc.add(_tipoDoc(c.cpfInq)||'ND');
       if(cb.repasse?.tipo)tiposTaxa.add(cb.repasse.tipo);
-      if(+(cb.descontoAplicado||0)>0)temDesc=true;
-      t.alug+=alug;t.adm+=adm;t.desp+=remb;t.extra+=extra;t.liq+=liq;
-      if(tp==='PF'){T.alugPF+=alug;T.admPF+=adm;}else if(tp==='PJ'){T.alugPJ+=alug;T.admPJ+=adm;}else{T.alugND+=alug;T.admND+=adm;}
-      return`<tr><td>${MF(cb.mes)}</td><td>${FD(cb.dataPago)}</td><td class="n">${R(alug)}</td><td class="n">${adm?'− '+R(adm):'–'}</td>${showDesp?`<td class="n">${remb?'− '+R(remb):'–'}</td>`:''}${showExtra?`<td class="n">${extra?'+ '+R(extra):'–'}</td>`:''}<td class="n b">${R(liq)}</td><td>${cb.repasseRealizado&&cb.dataRepasse?FD(cb.dataRepasse):(cb.repasseRealizado?'Sim':'Pendente')}</td></tr>`;
+      t.contr+=v.contr;t.abat+=v.abat;t.cond+=v.cond;t.adm+=v.adm;t.desp+=v.remb;t.extra+=v.extra;t.liq+=v.liq;t.trib+=v.trib;
+      mesesNR.push({mes:cb.mes,pago:cb.dataPago,trib:v.trib});
+      const rep=cb.repasseRealizado&&cb.dataRepasse?`<div class="peq">repasse ${FD(cb.dataRepasse)}</div>`:(cb.repasseRealizado?'':'<div class="peq">repasse pendente</div>');
+      return`<tr><td>${MF(cb.mes)}</td><td>${FD(cb.dataPago)}</td><td class="n">${R(v.contr)}</td>${show.abat?`<td class="n">${neg(v.abat)}</td>`:''}${show.cond?`<td class="n">${neg(v.cond)}</td>`:''}<td class="n">${neg(v.adm)}</td>${show.desp?`<td class="n">${neg(v.remb)}</td>`:''}${show.extra?`<td class="n">${pos(v.extra)}</td>`:''}<td class="n b">${R(v.liq)}${rep}</td></tr>`;
     }).join('');
     Object.keys(t).forEach(k=>T[k]+=t[k]);
     const locHtml=locs.map(c=>{const tp=_tipoDoc(c.cpfInq);return`<div class="loc"><strong>${c.inquilino||'–'}</strong> · ${tp==='PJ'?'CNPJ':tp==='PF'?'CPF':'CPF/CNPJ'}: ${c.cpfInq||'<span class="falta">não informado</span>'} · ${tp==='PJ'?'Pessoa jurídica':tp==='PF'?'Pessoa física':'tipo não identificado'} · contrato de ${FD(c.inicio)} a ${FD(c.fim)}${c.encerrado?' (encerrado)':''}</div>`;}).join('');
     return`<div class="bloco">
       <div class="campo"><span>Imóvel</span><strong>${g.endereco}</strong></div>
       <div class="campo"><span>Locatário(s)</span><div>${locHtml}</div></div>
-      <table><thead><tr><th>Competência</th><th>Recebido em</th><th class="n">Aluguel recebido</th><th class="n">Taxa de adm.</th>${showDesp?'<th class="n">Despesas pagas*</th>':''}${showExtra?'<th class="n">Outros repasses**</th>':''}<th class="n">Líquido repassado</th><th>Repasse em</th></tr></thead>
+      <table class="mm"><thead><tr><th>Mês</th><th>Pago em</th><th class="n">Aluguel</th>${show.abat?'<th class="n">Desconto (a)</th>':''}${show.cond?'<th class="n">Condomínio (b)</th>':''}<th class="n">Taxa adm.</th>${show.desp?'<th class="n">Despesas (c)</th>':''}${show.extra?'<th class="n">Reembolso (d)</th>':''}<th class="n">Repassado</th></tr></thead>
       <tbody>${rows}</tbody>
-      <tfoot><tr><td colspan="2">Total do imóvel</td><td class="n">${R(t.alug)}</td><td class="n">${t.adm?'− '+R(t.adm):'–'}</td>${showDesp?`<td class="n">${t.desp?'− '+R(t.desp):'–'}</td>`:''}${showExtra?`<td class="n">${t.extra?'+ '+R(t.extra):'–'}</td>`:''}<td class="n">${R(t.liq)}</td><td></td></tr></tfoot></table>
+      <tfoot><tr><td colspan="2">Total</td><td class="n">${R(t.contr)}</td>${show.abat?`<td class="n">${neg(t.abat)}</td>`:''}${show.cond?`<td class="n">${neg(t.cond)}</td>`:''}<td class="n">${neg(t.adm)}</td>${show.desp?`<td class="n">${neg(t.desp)}</td>`:''}${show.extra?`<td class="n">${pos(t.extra)}</td>`:''}<td class="n">${R(t.liq)}</td></tr></tfoot></table>
     </div>`;
   }).join('');
   let notaTaxa='';
   if(tiposTaxa.has('primeiro')&&tiposTaxa.has('normal'))notaTaxa='50% no primeiro aluguel do contrato e 10% nos demais meses';
   else if(tiposTaxa.has('primeiro'))notaTaxa='50% no primeiro aluguel do contrato';
   else if(tiposTaxa.has('normal'))notaTaxa='10% sobre o aluguel';
-  const temPJ=T.alugPJ>0,temPF=T.alugPF>0,temND=T.alugND>0;
+  const temPJ=tiposLoc.has('PJ'),temPF=tiposLoc.has('PF'),temND=tiposLoc.has('ND');
   const propPJ=_tipoDoc(cpfProp)==='PJ';
-  const linhaIR=(rot,al,ad,orient)=>`<tr><td><strong>${rot}</strong><br><span class="peq">${orient}</span></td><td class="n">${R(al)}</td><td class="n">${R(ad)}</td><td class="n b">${R(al-ad)}</td></tr>`;
-  const resumoPJ=`<table class="ir"><thead><tr><th>Item</th><th class="n">Valor no ano</th></tr></thead><tbody>
-    <tr><td><strong>Receita bruta de aluguéis</strong><br><span class="peq">Receita da empresa proprietária, mês a mês conforme a tabela acima.</span></td><td class="n b">${R(T.alug)}</td></tr>
-    <tr><td><strong>Taxa de administração paga à imobiliária</strong><br><span class="peq">Despesa da empresa proprietária (comprovada por este informe e pelas notas fiscais da administradora).</span></td><td class="n">${R(T.adm)}</td></tr>
-    ${T.desp?`<tr><td><strong>Despesas pagas pela administradora por conta da empresa</strong></td><td class="n">${R(T.desp)}</td></tr>`:''}
-    </tbody></table><p class="peq" style="margin-top:4px">Proprietário pessoa jurídica: o tratamento tributário (Simples, lucro presumido ou real) é definido pela contabilidade da empresa.</p>`;
-  const resumoIR=propPJ?resumoPJ:`<table class="ir"><thead><tr><th>Origem do rendimento</th><th class="n">Aluguel bruto</th><th class="n">Taxa de adm. (dedutível)</th><th class="n">Valor tributável</th></tr></thead><tbody>
-    ${temPF?linhaIR('Recebido de pessoa física',T.alugPF,T.admPF,'Ficha "Rendimentos tributáveis recebidos de pessoa física" (carnê-leão), mês a mês, pela data do recebimento.'):''}
-    ${temPJ?linhaIR('Recebido de pessoa jurídica',T.alugPJ,T.admPJ,'Ficha "Rendimentos tributáveis recebidos de pessoa jurídica". O imposto retido na fonte consta no comprovante emitido pelo próprio locatário (empresa).'):''}
-    ${temND?linhaIR('Locatário sem CPF/CNPJ cadastrado',T.alugND,T.admND,'Complete o cadastro do inquilino para saber se é PF ou PJ.'):''}
-  </tbody><tfoot><tr><td>Total</td><td class="n">${R(T.alug)}</td><td class="n">${R(T.adm)}</td><td class="n">${R(T.alug-T.adm)}</td></tr></tfoot></table>`;
+  const L=(rot,val,sinal,nota,forte)=>`<tr><td>${forte?'<strong>'+rot+'</strong>':rot}${nota?`<br><span class="peq">${nota}</span>`:''}</td><td class="n${forte?' b':''}">${sinal||''}${R(val)}</td></tr>`;
+  const conta=`${L('Aluguel do contrato no período',T.contr,'','',true)}
+    ${T.abat?L('Descontos acordados entre proprietário e inquilino (a)',T.abat,'− ',[...nomes.abat].join(', ')+'. Reduzem o aluguel efetivamente pago.'):''}
+    ${T.cond?L('Condomínio de responsabilidade do proprietário (b)',T.cond,'− ',[...nomes.cond].join(', ')+'. Pagos pelo inquilino e abatidos do aluguel.'):''}
+    ${L('Taxa de administração paga à imobiliária',T.adm,'− ',notaTaxa)}`;
+  let resumoIR;
+  if(naoRes){
+    resumoIR=`<table class="ir"><thead><tr><th>Conta</th><th class="n">Valor no ano</th></tr></thead><tbody>${conta}
+      ${L('Aluguel líquido (base de cálculo do imposto)',T.trib,'= ','',true)}
+      ${L('Imposto de renda retido na fonte registrado no sistema',0,'','Proprietário residente no exterior: o aluguel é tributado na fonte no Brasil, em regra 15% sobre o aluguel líquido (RIR/2018, art. 763), recolhido pelo procurador no Brasil.')}
+      </tbody></table>`;
+    const ir15=Math.round(T.trib*0.15*100)/100;
+    avisos.push(`<strong>Proprietário não residente:</strong> pela regra geral, caberia retenção de IR de 15% sobre o aluguel líquido, cerca de ${R(ir15)} neste período (${mesesNR.map(m=>MF(m.mes)+': '+R(Math.round(m.trib*0.15*100)/100)).join(' · ')}). Não há retenção registrada no sistema. Confirme com o contador quem é o procurador e se o imposto foi recolhido (DARF 9478) antes de enviar este informe.`);
+  }else if(propPJ){
+    resumoIR=`<table class="ir"><thead><tr><th>Conta</th><th class="n">Valor no ano</th></tr></thead><tbody>${conta}
+      ${L('Resultado líquido do aluguel',T.trib,'= ','',true)}
+      ${T.desp?L('Despesas pagas pela administradora por conta da empresa (c)',T.desp,'',''):''}
+      </tbody></table><p class="peq" style="margin-top:4px">Proprietário pessoa jurídica: o tratamento tributário (Simples, lucro presumido ou real) é definido pela contabilidade da empresa.</p>`;
+  }else{
+    const fichas=[temPF?'Inquilino pessoa física: ficha "Rendimentos tributáveis recebidos de pessoa física" (carnê-leão), mês a mês, pela data do recebimento.':'',temPJ?'Inquilino empresa: ficha "Rendimentos tributáveis recebidos de pessoa jurídica"; o imposto retido consta no comprovante emitido pela empresa locatária.':'',temND?'Há inquilino sem CPF/CNPJ cadastrado: complete o cadastro.':''].filter(Boolean);
+    resumoIR=`<table class="ir"><thead><tr><th>Conta</th><th class="n">Valor no ano</th></tr></thead><tbody>${conta}
+      ${L('Valor tributável (aluguel líquido)',T.trib,'= ','',true)}
+      </tbody></table><ul class="notas" style="margin-top:4px">${fichas.map(f=>'<li>'+f+'</li>').join('')}</ul>`;
+  }
   const html=`<!DOCTYPE html><html lang="pt-BR"><head><meta charset="UTF-8">
   <title>Informe de Rendimentos de Aluguéis — ${propNome} — ${ano}</title>
   <style>
@@ -5292,6 +5324,7 @@ function gerarInformeRendimentos(){
     td{padding:4px 4px;border-bottom:1px solid #f1f5f9;vertical-align:top}
     tfoot td{font-weight:800;border-top:1.5px solid #1e3a8a;border-bottom:none;background:#f8fafc;-webkit-print-color-adjust:exact;print-color-adjust:exact}
     .n{text-align:right;white-space:nowrap}.b{font-weight:700}
+    table.mm{table-layout:fixed}table.mm th,table.mm td{font-size:9px;padding:4px 3px;white-space:nowrap;overflow:hidden}table.mm th:nth-child(1),table.mm td:nth-child(1){width:52px}table.mm th:nth-child(2),table.mm td:nth-child(2){width:62px}
     .peq{font-size:9px;color:#6b7280;font-weight:400}
     .totais{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:4px}
     .tot{border:1px solid #e5e7eb;border-radius:6px;padding:6px 8px}
@@ -5317,7 +5350,7 @@ function gerarInformeRendimentos(){
       <button onclick="window.close()" style="background:rgba(255,255,255,.15);color:#fff;border:1px solid rgba(255,255,255,.4)">✕ Fechar</button>
     </div>
   </div>
-  ${avisos.length?`<div class="avisos"><strong>Antes de enviar ao proprietário, complete o cadastro:</strong><br>${[...new Set(avisos)].join('<br>')}<br><em>(este aviso não sai na impressão)</em></div>`:''}
+  ${avisos.length?`<div class="avisos"><strong>Confira antes de enviar ao proprietário:</strong><br>${[...new Set(avisos)].join('<br>')}<br><em>(este aviso não sai na impressão)</em></div>`:''}
   <div class="page">
     <img class="tb-header" src="${TIMBRADO_HEADER_B64}">
     <h1>INFORME DE RENDIMENTOS DE ALUGUÉIS</h1>
@@ -5332,21 +5365,21 @@ function gerarInformeRendimentos(){
     <div class="sec" style="page-break-inside:auto"><div class="sec-t">3. ALUGUÉIS RECEBIDOS E REPASSADOS, MÊS A MÊS</div>${blocos}</div>
     <div class="sec"><div class="sec-t">4. TOTAIS DO ANO</div>
       <div class="totais">
-        <div class="tot"><span>Aluguel bruto recebido</span><strong>${R(T.alug)}</strong></div>
+        <div class="tot"><span>Aluguel do contrato</span><strong>${R(T.contr)}</strong></div>
+        <div class="tot"><span>Descontos e condomínio</span><strong>${R(T.abat+T.cond)}</strong></div>
         <div class="tot"><span>Taxa de administração</span><strong>${R(T.adm)}</strong></div>
-        <div class="tot"><span>Imposto retido pela administradora</span><strong>R$ 0,00</strong></div>
         <div class="tot dest"><span>Líquido repassado</span><strong>${R(T.liq)}</strong></div>
       </div>
-      <div class="ext">Aluguel bruto: ${extensoReais(T.alug)}. Taxa de administração${notaTaxa?' ('+notaTaxa+')':''}: ${extensoReais(T.adm)}.${T.desp?` Despesas pagas por conta do proprietário: ${R(T.desp)}.`:''}${T.extra?` Outros valores repassados: ${R(T.extra)}.`:''}</div>
+      <div class="ext">Líquido repassado: ${extensoReais(T.liq)}.${T.extra?` Inclui ${R(T.extra)} de reembolso de IPTU/taxas, que não é aluguel.`:''}${T.desp?` Já descontados ${R(T.desp)} de despesas pagas por conta do proprietário.`:''}</div>
     </div>
-    <div class="sec"><div class="sec-t">5. ${propPJ?'RESUMO PARA A CONTABILIDADE DO PROPRIETÁRIO (PESSOA JURÍDICA)':'RESUMO PARA A DECLARAÇÃO DO IMPOSTO DE RENDA (PESSOA FÍSICA)'}</div>${resumoIR}</div>
+    <div class="sec"><div class="sec-t">5. ${naoRes?'RESUMO TRIBUTÁRIO (PROPRIETÁRIO RESIDENTE NO EXTERIOR)':propPJ?'RESUMO PARA A CONTABILIDADE DO PROPRIETÁRIO (PESSOA JURÍDICA)':'RESUMO PARA A DECLARAÇÃO DO IMPOSTO DE RENDA (PESSOA FÍSICA)'}</div>${resumoIR}</div>
     <div class="sec"><div class="sec-t">6. INFORMAÇÕES COMPLEMENTARES</div>
       <ul class="notas">
         <li>Valores considerados pela data em que o aluguel foi pago (regime de caixa). Aluguel de um mês pago no ano seguinte entra no informe do ano do pagamento.</li>
-        ${propPJ?'':'<li>A taxa de administração (comissão) paga à imobiliária pode ser excluída do aluguel tributável. IPTU, condomínio e outras despesas pagas pelo próprio proprietário não constam aqui; confira com seu contador o que pode ser deduzido.</li>'}
-        ${T.desp?'<li>* Despesas pagas: valores descontados do repasse para pagar despesas do proprietário (ex.: manutenção).</li>':''}${T.extra?'<li>** Outros repasses: valores que não são aluguel, como IPTU cobrado do inquilino e repassado.</li>':''}
-        ${temDesc?'<li>Em alguns meses houve desconto concedido ao inquilino; o aluguel recebido já está com o desconto.</li>':''}
-        <li>A administradora não reteve imposto de renda na fonte. ${temPJ&&!propPJ?'Quando o locatário é empresa e o proprietário é pessoa física, a retenção do imposto e o comprovante são de responsabilidade do locatário.':''}</li>
+        ${propPJ||naoRes?'':'<li>Do aluguel recebido podem ser excluídos a taxa de administração e o condomínio pago pelo proprietário. IPTU ou condomínio que o proprietário pagou por fora não constam aqui; confira com seu contador.</li>'}
+        ${T.abat?`<li>(a) Desconto acordado: ${[...nomes.abat].join(', ')}. Abatimento no aluguel combinado entre proprietário e inquilino.</li>`:''}${T.cond?`<li>(b) Condomínio do proprietário: ${[...nomes.cond].join(', ')}. Encargos de responsabilidade do proprietário, pagos pelo inquilino junto ao condomínio e abatidos do aluguel.</li>`:''}${T.desp?`<li>(c) Despesas pagas: ${[...nomes.desp].join(', ')}. Valores descontados do repasse para pagar despesas do proprietário.</li>`:''}${T.extra?`<li>(d) Reembolso: ${[...nomes.extra].join(', ')}. Valor que o proprietário já havia pago e que o inquilino reembolsou junto com o boleto; não é aluguel e não entra no valor tributável.</li>`:''}
+        
+        ${naoRes?'':`<li>A administradora não reteve imposto de renda na fonte. ${temPJ&&!propPJ?'Quando o locatário é empresa e o proprietário é pessoa física, a retenção do imposto e o comprovante são de responsabilidade do locatário.':''}</li>`}
         <li>Estes valores são os mesmos informados pela administradora à Receita Federal na DIMOB (Declaração de Informações sobre Atividades Imobiliárias).</li>
       </ul>
     </div>
